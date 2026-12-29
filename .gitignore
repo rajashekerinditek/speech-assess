@@ -1,0 +1,29 @@
+# Secrets
+.env
+*.key
+
+# Student data (never commit)
+data/audio/
+data/recordings/
+*.wav
+*.mp3
+*.m4a
+*.mp4
+*.webm
+*.ogg
+*.flac
+outputs/
+.cache/
+transcripts/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
