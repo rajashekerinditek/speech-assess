@@ -21,11 +21,17 @@ from src.compare import DEFAULT_PASS_THRESHOLD, compare_reading
 from src.cost import (
     MAX_DURATION_SECONDS,
     audio_duration_seconds,
-    estimate_cost_inr,
     format_cost,
     format_duration,
 )
-from src.stt_sarvam import TranscriptionError, is_cached, transcribe
+from src.evaluate import (
+    DEFAULT_ENGINES,
+    ENGINES,
+    LABELS,
+    TranscriptionError,
+    estimated_cost,
+    evaluate_file,
+)
 
 ROOT = Path(__file__).resolve().parent
 PASSAGES_PATH = ROOT / "data" / "passages.json"
@@ -135,48 +141,79 @@ def recommendation_banner(recommendation: str, confidence: str) -> None:
         )
 
 
-def show_result(
-    passage: str,
-    transcript: str,
-    result: dict,
-    duration: float | None,
-    elapsed: float,
-    cached: bool,
-    audio_bytes: bytes | None = None,
-    audio_type: str | None = None,
-) -> None:
-    if audio_bytes is not None:
-        st.audio(audio_bytes, format=audio_type or "audio/wav")
-
-    st.subheader("Passage")
+def show_results(stored: dict, pass_threshold: float, usd_to_inr: float) -> None:
+    """Show the same audio once, then compare all selected models side by side."""
+    st.audio(stored["audio_bytes"], format=stored.get("audio_type") or "audio/wav")
+    st.caption(f"Same recording for every model · Duration: {format_duration(stored['duration'])}")
+    entries = stored["evaluations"]
+    summary = []
+    for entry in entries:
+        engine = entry["engine"]
+        row = {"Model": LABELS[engine], "Accuracy (%)": None, "Completeness (%)": None,
+               "Recommendation": "ERROR", "Confidence": "—", "Status": "Failed",
+               "Processing (s)": None, "Est. cost (INR)": None, "Est. cost (USD)": None}
+        if not entry["error"]:
+            score = compare_reading(stored["passage"], entry["transcript"], pass_threshold=pass_threshold)
+            costs = estimated_cost(engine, stored["duration"], entry["cached"], usd_to_inr)
+            row.update({
+                "Accuracy (%)": score["accuracy_percent"],
+                "Completeness (%)": score["completeness_percent"],
+                "Recommendation": score["recommendation"],
+                "Confidence": score["confidence"],
+                "Status": "Cached" if entry["cached"] else "Live",
+                "Processing (s)": round(entry["elapsed"], 2),
+                "Est. cost (INR)": costs["cost_inr"],
+                "Est. cost (USD)": costs["cost_usd"],
+            })
+        summary.append(row)
+    st.subheader("Model comparison")
+    st.dataframe(pd.DataFrame(summary), use_container_width=True, hide_index=True)
+    st.caption(
+        "Accuracy here measures passage-word matches, not transcription accuracy against a human transcript. "
+        "Only compare live processing times; cached times measure local retrieval. "
+        "Costs are estimates, excluding failed requests, taxes and free allowances."
+    )
     st.caption("Red = wrong word. Yellow strikethrough = missed word.")
-    st.markdown(highlighted_html(result["highlighted_passage"]), unsafe_allow_html=True)
+    columns = st.columns(len(entries))
+    for column, entry in zip(columns, entries):
+        with column:
+            st.subheader(LABELS[entry["engine"]])
+            if entry["error"]:
+                st.error(entry["error"])
+                continue
+            score = compare_reading(stored["passage"], entry["transcript"], pass_threshold=pass_threshold)
+            st.markdown("**Passage**")
+            st.markdown(highlighted_html(score["highlighted_passage"]), unsafe_allow_html=True)
+            st.markdown("**Transcript**")
+            st.write(entry["transcript"] if entry["transcript"].strip() else "(empty transcript)")
+            m1, m2 = st.columns(2)
+            m1.metric("Accuracy", f"{score['accuracy_percent']:.1f}%")
+            m2.metric("Completeness", f"{score['completeness_percent']:.1f}%")
+            recommendation_banner(score["recommendation"], score["confidence"])
+            st.markdown("**Mistakes**")
+            if score["mistakes"]:
+                st.dataframe(pd.DataFrame(score["mistakes"]), use_container_width=True, hide_index=True)
+            else:
+                st.write("No mistakes found.")
+            costs = estimated_cost(entry["engine"], stored["duration"], entry["cached"], usd_to_inr)
+            timing = "Cache retrieval" if entry["cached"] else "Processing time"
+            st.caption(f"{timing}: {entry['elapsed']:.2f}s")
+            cost_label = format_cost(costs["cost_inr"])
+            if costs["cost_usd"] is not None:
+                cost_label += f" (USD {costs['cost_usd']:.6f})"
+            if entry["cached"]:
+                cost_label += " · cached"
+            st.caption(f"Estimated cost: {cost_label}")
 
-    st.subheader("Transcript")
-    st.write(transcript if transcript.strip() else "(empty transcript)")
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Accuracy", f"{result['accuracy_percent']:.1f}%")
-    c2.metric("Completeness", f"{result['completeness_percent']:.1f}%")
-    c3.metric("Recommendation", result["recommendation"])
-    c4.metric("Confidence", result["confidence"])
-
-    recommendation_banner(result["recommendation"], result["confidence"])
-
-    st.subheader("Mistakes")
-    if result["mistakes"]:
-        st.dataframe(pd.DataFrame(result["mistakes"]), use_container_width=True, hide_index=True)
+def show_completion(stored: dict) -> None:
+    failures = sum(bool(entry["error"]) for entry in stored["evaluations"])
+    if failures == len(stored["evaluations"]):
+        st.error("All selected models failed. Review their errors below and start a new evaluation.")
+    elif failures:
+        st.warning("Evaluation finished with some model errors. Successful results are preserved below.")
     else:
-        st.write("No mistakes found.")
-
-    billed_cost = 0.0 if cached else estimate_cost_inr(duration)
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Audio duration", format_duration(duration))
-    m2.metric("Processing time", f"{elapsed:.1f}s")
-    cost_label = format_cost(billed_cost)
-    if cached:
-        cost_label += " (cached)"
-    m3.metric("Estimated cost", cost_label)
+        st.success("Evaluation complete. Review the model results below.")
 
 
 def reset_record_session() -> None:
@@ -201,41 +238,10 @@ def show_next_action(button_label: str, button_key: str, help_text: str) -> bool
     return st.button(button_label, type="primary", key=button_key)
 
 
-def evaluate_file(
-    audio_path: Path,
-    passage: str,
-    pass_threshold: float,
-    enforce_max_duration: bool = True,
-) -> dict:
-    duration = audio_duration_seconds(audio_path)
-    if (
-        enforce_max_duration
-        and duration is not None
-        and duration > MAX_DURATION_SECONDS
-    ):
-        raise TranscriptionError(
-            f"Recording is {format_duration(duration)} long. Maximum allowed length is 7 minutes."
-        )
-
-    cached = is_cached(audio_path)
-    started = time.perf_counter()
-    transcript = transcribe(str(audio_path))
-    elapsed = time.perf_counter() - started
-    result = compare_reading(passage, transcript, pass_threshold=pass_threshold)
-    return {
-        "transcript": transcript,
-        "result": result,
-        "duration": duration,
-        "elapsed": elapsed,
-        "cached": cached,
-        "cost": 0.0 if cached else estimate_cost_inr(duration),
-    }
-
-
-def render_upload_section(passages: list[dict], pass_threshold: float) -> None:
+def render_upload_section(passages: list[dict], pass_threshold: float, engines: tuple[str, ...], force: bool, usd_to_inr: float) -> None:
     stored = st.session_state.get("single_eval")
     if stored:
-        st.success("Evaluation complete. Review the result below, then start a new upload when you are ready.")
+        show_completion(stored)
         if show_next_action(
             "Start new upload",
             "start_new_upload_top",
@@ -243,21 +249,7 @@ def render_upload_section(passages: list[dict], pass_threshold: float) -> None:
         ):
             reset_upload_session()
             st.rerun()
-        result = compare_reading(
-            stored["passage"],
-            stored["transcript"],
-            pass_threshold=pass_threshold,
-        )
-        show_result(
-            stored["passage"],
-            stored["transcript"],
-            result,
-            stored["duration"],
-            stored["elapsed"],
-            stored["cached"],
-            stored.get("audio_bytes"),
-            stored.get("audio_type"),
-        )
+        show_results(stored, pass_threshold, usd_to_inr)
         if show_next_action(
             "Start new upload",
             "start_new_upload_bottom",
@@ -305,8 +297,8 @@ def render_upload_section(passages: list[dict], pass_threshold: float) -> None:
         audio_path = None
         try:
             audio_path = save_upload(uploaded, suffix)
-            with st.spinner("Transcribing with Sarvam Batch STT. This can take a few minutes..."):
-                payload = evaluate_file(audio_path, passage, pass_threshold)
+            with st.spinner("Transcribing with selected models. Sarvam batch jobs can take a few minutes..."):
+                payload = evaluate_file(audio_path, passage, pass_threshold, engines, force=force)
             st.session_state["single_eval"] = {
                 "passage": passage,
                 "audio_bytes": uploaded.getvalue(),
@@ -323,10 +315,10 @@ def render_upload_section(passages: list[dict], pass_threshold: float) -> None:
                 audio_path.unlink(missing_ok=True)
 
 
-def render_record_section(passages: list[dict], pass_threshold: float) -> None:
+def render_record_section(passages: list[dict], pass_threshold: float, engines: tuple[str, ...], force: bool, usd_to_inr: float) -> None:
     stored = st.session_state.get("record_eval")
     if stored:
-        st.success("Evaluation complete. Review the result below, then start a new recording when you are ready.")
+        show_completion(stored)
         saved_name = st.session_state.get("record_saved_name")
         if saved_name:
             st.info(
@@ -339,21 +331,7 @@ def render_record_section(passages: list[dict], pass_threshold: float) -> None:
         ):
             reset_record_session()
             st.rerun()
-        result = compare_reading(
-            stored["passage"],
-            stored["transcript"],
-            pass_threshold=pass_threshold,
-        )
-        show_result(
-            stored["passage"],
-            stored["transcript"],
-            result,
-            stored["duration"],
-            stored["elapsed"],
-            stored["cached"],
-            stored.get("audio_bytes"),
-            stored.get("audio_type"),
-        )
+        show_results(stored, pass_threshold, usd_to_inr)
         if show_next_action(
             "Start new recording",
             "start_new_recording_bottom",
@@ -419,7 +397,7 @@ def render_record_section(passages: list[dict], pass_threshold: float) -> None:
     if duration is not None and duration < MIN_RECORDING_SECONDS:
         st.warning(
             "This recording is under 3 seconds and may be empty. "
-            "Confirm below if you still want to send it to Sarvam."
+            "Confirm below if you still want to send it to the selected models."
         )
     if duration is not None and duration > MAX_DURATION_SECONDS:
         st.warning(
@@ -453,11 +431,13 @@ def render_record_section(passages: list[dict], pass_threshold: float) -> None:
             if save_to_batch and not st.session_state.get("record_saved_name"):
                 saved_name = save_recording_to_batch(audio_bytes, passage_id)
                 st.session_state["record_saved_name"] = saved_name
-            with st.spinner("Transcribing with Sarvam Batch STT. This can take a few minutes..."):
+            with st.spinner("Transcribing with selected models. Sarvam batch jobs can take a few minutes..."):
                 payload = evaluate_file(
                     audio_path,
                     passage,
                     pass_threshold,
+                    engines,
+                    force=force,
                     enforce_max_duration=not (needs_confirm and confirmed),
                 )
             st.session_state["record_eval"] = {
@@ -480,7 +460,7 @@ def render_record_section(passages: list[dict], pass_threshold: float) -> None:
                 audio_path.unlink(missing_ok=True)
 
 
-def render_single_tab(passages: list[dict], pass_threshold: float) -> None:
+def render_single_tab(passages: list[dict], pass_threshold: float, engines: tuple[str, ...], force: bool, usd_to_inr: float) -> None:
     input_mode = st.radio(
         "Audio input",
         ["Record now", "Upload file"],
@@ -488,16 +468,16 @@ def render_single_tab(passages: list[dict], pass_threshold: float) -> None:
         key="audio_input_mode",
     )
     if input_mode == "Record now":
-        render_record_section(passages, pass_threshold)
+        render_record_section(passages, pass_threshold, engines, force, usd_to_inr)
     else:
-        render_upload_section(passages, pass_threshold)
+        render_upload_section(passages, pass_threshold, engines, force, usd_to_inr)
 
 
 def _passage_lookup(passages: list[dict]) -> dict[str, str]:
     return {item["id"]: item["text"] for item in passages}
 
 
-def render_batch_tab(passages: list[dict], pass_threshold: float) -> None:
+def render_batch_tab(passages: list[dict], pass_threshold: float, engines: tuple[str, ...], force: bool, usd_to_inr: float) -> None:
     st.write(
         "Upload many recordings and a CSV with columns "
         "`file_name`, `passage_id`, and optional `mentor_decision`."
@@ -541,72 +521,36 @@ def render_batch_tab(passages: list[dict], pass_threshold: float) -> None:
             mentor = ""
             if "mentor_decision" in table.columns and pd.notna(row.get("mentor_decision")):
                 mentor = str(row["mentor_decision"]).strip().upper()
-
             status.write(f"Processing {file_name} ({index + 1}/{len(table)})")
-            record = {
-                "file_name": file_name,
-                "passage_id": passage_id,
-                "accuracy_percent": None,
-                "completeness_percent": None,
-                "recommendation": "",
-                "confidence": "",
-                "mentor_decision": mentor,
-                "agrees_with_mentor": "",
-                "audio_duration": "",
-                "processing_time_s": None,
-                "estimated_cost_inr": None,
-                "cached": False,
-                "error": "",
-                "transcript": "",
-                "passage": "",
-            }
-
             uploaded = files_by_name.get(file_name)
             passage = lookup.get(passage_id, "")
-            if uploaded is None:
-                record["error"] = "Recording not uploaded."
-                rows.append(record)
-                progress.progress((index + 1) / len(table))
-                continue
-            if not passage:
-                record["error"] = f"Unknown passage_id: {passage_id}"
-                rows.append(record)
-                progress.progress((index + 1) / len(table))
-                continue
-            record["passage"] = passage
-
-            suffix = Path(file_name).suffix.lower() or ".wav"
+            base = {"sample_id": index + 1, "file_name": file_name, "passage_id": passage_id,
+                    "mentor_decision": mentor, "passage": passage}
+            error = ""
+            payload = None
             audio_path = None
             try:
-                audio_path = save_upload(uploaded, suffix)
-                payload = evaluate_file(audio_path, passage, pass_threshold)
-                result = payload["result"]
-                record.update(
-                    {
-                        "accuracy_percent": result["accuracy_percent"],
-                        "completeness_percent": result["completeness_percent"],
-                        "recommendation": result["recommendation"],
-                        "confidence": result["confidence"],
-                        "audio_duration": format_duration(payload["duration"]),
-                        "processing_time_s": round(payload["elapsed"], 2),
-                        "estimated_cost_inr": payload["cost"],
-                        "cached": payload["cached"],
-                        "transcript": payload["transcript"],
-                    }
-                )
-                if mentor in {"APPROVE", "REDO"}:
-                    record["agrees_with_mentor"] = (
-                        "yes" if result["recommendation"] == mentor else "no"
-                    )
+                if uploaded is None:
+                    raise TranscriptionError("Recording not uploaded.")
+                if not passage:
+                    raise TranscriptionError(f"Unknown passage_id: {passage_id}")
+                audio_path = save_upload(uploaded, Path(file_name).suffix.lower() or ".wav")
+                payload = evaluate_file(audio_path, passage, pass_threshold, engines, force=force)
             except TranscriptionError as exc:
-                record["error"] = str(exc)
+                error = str(exc)
             except Exception:
-                record["error"] = "Unexpected error while processing this file."
+                error = "Unexpected error while processing this file."
             finally:
                 if audio_path is not None:
                     audio_path.unlink(missing_ok=True)
 
-            rows.append(record)
+            if payload is None:
+                rows.extend({**base, "engine": engine, "error": error, "duration": None,
+                             "cached": False, "elapsed": None, "transcript": ""}
+                            for engine in engines)
+            else:
+                rows.extend({**base, **entry, "duration": payload["duration"]}
+                            for entry in payload["evaluations"])
             progress.progress((index + 1) / len(table))
 
         status.write("Batch complete.")
@@ -618,31 +562,76 @@ def render_batch_tab(passages: list[dict], pass_threshold: float) -> None:
 
     display_rows = []
     for row in rows:
-        item = dict(row)
-        transcript = item.pop("transcript", "")
-        passage = item.pop("passage", "")
-        if not item.get("error") and passage:
-            result = compare_reading(passage, transcript, pass_threshold=pass_threshold)
-            item["accuracy_percent"] = result["accuracy_percent"]
-            item["completeness_percent"] = result["completeness_percent"]
-            item["recommendation"] = result["recommendation"]
-            item["confidence"] = result["confidence"]
-            mentor = item.get("mentor_decision") or ""
-            if mentor in {"APPROVE", "REDO"}:
-                item["agrees_with_mentor"] = (
-                    "yes" if result["recommendation"] == mentor else "no"
-                )
+        item = {
+            "sample_id": row["sample_id"],
+            "file_name": row["file_name"],
+            "passage_id": row["passage_id"],
+            "model": LABELS[row["engine"]],
+            "accuracy_percent": None,
+            "completeness_percent": None,
+            "recommendation": "",
+            "confidence": "",
+            "wrong_words": None,
+            "missed_words": None,
+            "extra_words": None,
+            "mentor_decision": row["mentor_decision"],
+            "agrees_with_mentor": "",
+            "audio_duration": format_duration(row["duration"]),
+            "processing_time_s": None,
+            "estimated_cost_inr": None,
+            "estimated_cost_usd": None,
+            "cached": row["cached"],
+            "error": row["error"],
+            "transcript": row["transcript"],
+        }
+        if not row["error"]:
+            result = compare_reading(row["passage"], row["transcript"], pass_threshold=pass_threshold)
+            costs = estimated_cost(row["engine"], row["duration"], row["cached"], usd_to_inr)
+            item.update({
+                "accuracy_percent": result["accuracy_percent"],
+                "completeness_percent": result["completeness_percent"],
+                "recommendation": result["recommendation"],
+                "confidence": result["confidence"],
+                "wrong_words": sum(m["type"] == "wrong" for m in result["mistakes"]),
+                "missed_words": sum(m["type"] == "missed" for m in result["mistakes"]),
+                "extra_words": sum(m["type"] == "extra" for m in result["mistakes"]),
+                "processing_time_s": round(row["elapsed"], 2),
+                "estimated_cost_inr": costs["cost_inr"],
+                "estimated_cost_usd": costs["cost_usd"],
+            })
+            if row["mentor_decision"] in {"APPROVE", "REDO"}:
+                item["agrees_with_mentor"] = "yes" if result["recommendation"] == row["mentor_decision"] else "no"
         display_rows.append(item)
 
     results = pd.DataFrame(display_rows)
-    st.subheader("Batch results")
+    successful = results[results["error"] == ""]
+    num_models = results["model"].nunique()
+    common_ids = successful.groupby("sample_id")["model"].nunique()
+    common = successful[successful["sample_id"].isin(common_ids[common_ids == num_models].index)]
+    summary = []
+    for model, attempted in results.groupby("model", sort=False):
+        paired = common[common["model"] == model]
+        live = successful[(successful["model"] == model) & (~successful["cached"])]
+        judged = paired[paired["agrees_with_mentor"].isin(["yes", "no"])]
+        summary.append({
+            "Model": model,
+            "Successful": len(attempted[attempted["error"] == ""]),
+            "Failed": len(attempted[attempted["error"] != ""]),
+            "Matched samples": len(paired),
+            "Mean accuracy (%)": paired["accuracy_percent"].mean() if not paired.empty else None,
+            "Mean completeness (%)": paired["completeness_percent"].mean() if not paired.empty else None,
+            "Mentor agreement (%)": (judged["agrees_with_mentor"] == "yes").mean() * 100 if not judged.empty else None,
+            "Mentor-rated samples": len(judged),
+            "Live requests": len(live),
+            "Mean live processing (s)": live["processing_time_s"].mean() if not live.empty else None,
+            "Known estimated cost (INR)": attempted["estimated_cost_inr"].sum(min_count=1),
+        })
+    st.subheader("Batch model comparison")
+    st.dataframe(pd.DataFrame(summary), hide_index=True, use_container_width=True)
+    st.caption("Score and mentor agreement averages use only recordings successfully evaluated by every selected model. "
+               "Latency excludes cache hits. Known cost excludes failed requests and unknown durations.")
+    st.subheader("Individual results")
     st.dataframe(results, use_container_width=True, hide_index=True)
-
-    judged = results[results["agrees_with_mentor"].isin(["yes", "no"])]
-    if not judged.empty:
-        agreement = (judged["agrees_with_mentor"] == "yes").mean() * 100
-        st.metric("AI vs mentor agreement", f"{agreement:.1f}%")
-        st.caption(f"Compared {len(judged)} recording(s) that included a mentor decision.")
 
     csv_bytes = results.to_csv(index=False).encode("utf-8")
     st.download_button(
@@ -655,7 +644,7 @@ def render_batch_tab(passages: list[dict], pass_threshold: float) -> None:
 
 def main() -> None:
     st.title("Read Aloud AI Evaluation")
-    st.caption("Proof of concept: Sarvam Batch STT plus word-level comparison. No LLM scoring.")
+    st.caption("Proof of concept: compare Sarvam and OpenAI Whisper (via Groq) on the same audio. No LLM scoring.")
 
     passages = load_passages()
     pass_threshold = st.sidebar.slider(
@@ -666,14 +655,30 @@ def main() -> None:
         step=1,
     )
     st.sidebar.write("APPROVE if accuracy is at or above this threshold, otherwise REDO.")
-    st.sidebar.write("Estimated cost uses audio hours × Rs 30. Cached transcripts are not billed again.")
-    st.sidebar.write("Fillers um and uh are ignored. The passage is never sent to Sarvam.")
+    models = st.sidebar.multiselect(
+        "Speech-to-text models", options=ENGINES, default=DEFAULT_ENGINES, format_func=LABELS.get,
+    )
+    force = st.sidebar.checkbox(
+        "Run fresh API requests (ignore transcript cache)",
+        help="Use for a live latency comparison. This may incur new charges.",
+    )
+    usd_to_inr = st.sidebar.number_input(
+        "INR per USD (cost estimate)", min_value=1.0, value=85.0, step=1.0,
+        help="Illustrative conversion rate; enter your own current billing rate.",
+    )
+    st.sidebar.caption("English read-aloud: Sarvam en-IN, Whisper en. Sarvam estimate: Rs 30/hour. "
+                       "Groq: $0.111/hour (V3), $0.04/hour (Turbo), minimum 10 seconds per call.")
+    st.sidebar.caption("Fillers um and uh are ignored. The reference passage is never sent to either provider.")
+    if not models:
+        st.warning("Select at least one speech-to-text model in the sidebar.")
+        return
+    engines = tuple(models)
 
     tab_single, tab_batch = st.tabs(["Evaluate", "Batch test"])
     with tab_single:
-        render_single_tab(passages, float(pass_threshold))
+        render_single_tab(passages, float(pass_threshold), engines, force, float(usd_to_inr))
     with tab_batch:
-        render_batch_tab(passages, float(pass_threshold))
+        render_batch_tab(passages, float(pass_threshold), engines, force, float(usd_to_inr))
 
 
 if __name__ == "__main__":

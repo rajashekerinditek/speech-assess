@@ -246,7 +246,7 @@ def _run_batch_job(audio_path: Path, api_key: str) -> str:
             shutil.rmtree(output_dir, ignore_errors=True)
 
 
-def transcribe(audio_path: str) -> str:
+def transcribe(audio_path: str, *, force: bool = False) -> str:
     """Transcribe an audio file with Sarvam Batch STT. Returns transcript text."""
     load_dotenv(PROJECT_ROOT / ".env")
 
@@ -255,13 +255,13 @@ def transcribe(audio_path: str) -> str:
         raise TranscriptionError(f"Audio file not found: {path.name}")
 
     file_hash = _file_hash(path)
-    cached = _read_cache(file_hash)
+    cached = None if force else _read_cache(file_hash)
     if cached is not None:
         logger.info("Using cached transcript for hash %s", file_hash[:12])
         return cached
 
     api_key = os.getenv("SARVAM_API_KEY", "").strip()
-    if not api_key:
+    if not api_key or api_key == "your_sarvam_api_key_here":
         raise TranscriptionError(
             "SARVAM_API_KEY is not set. Copy .env.example to .env and add your key."
         )

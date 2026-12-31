@@ -1,57 +1,52 @@
-# Read Aloud AI Evaluation (proof of concept)
+# Read Aloud AI Evaluation — Sarvam vs Whisper POC
 
-A small Streamlit app that transcribes a learner's read-aloud recording with Sarvam AI Batch speech-to-text, then compares the transcript with the original passage in plain Python.
+A Streamlit demo that evaluates the same learner recording with Sarvam AI and OpenAI Whisper via Groq. The original passage is never sent to either STT service. All models use the original Python word-level scoring, with no LLM scoring.
 
-The passage is never sent to Sarvam. Scoring does not use an LLM.
+## Setup on Windows
 
-## Setup
-
-Python 3.11 or newer.
+Python 3.11 or newer. From the project folder:
 
 ```powershell
-cd C:\rajasheker\speech-assess
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-copy .env.example .env
+python -m pip install -r requirements.txt
 ```
 
-Edit `.env` and set `SARVAM_API_KEY`. Do not commit `.env`.
-
-## Run
+If you already have a working virtual environment, just activate it and reinstall the requirements. Create an environment file **only if it does not already exist**:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-streamlit run app.py
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+notepad.exe .env
 ```
 
-Open the URL Streamlit prints (usually http://localhost:8501).
+Set both API keys in .env (do not commit this file):
 
-## Record a reading
+```dotenv
+SARVAM_API_KEY=your_sarvam_api_key_here
+GROQ_API_KEY=your_groq_api_key_here
+```
 
-1. Open the **Evaluate** tab and choose **Record now**.
-2. Pick a passage. The text stays on screen in a large font while you record.
-3. Allow microphone access when the browser asks.
-4. Play the recording back, then click **Evaluate**. Evaluation does not start automatically, so you can re-record first.
-
-Recording works on **localhost** or **HTTPS** only. Recordings saved for batch testing go to `data/recordings/` and `data/manifest.csv`. Those files are git-ignored and are not committed.
-
-## Tests
+Use fresh private keys generated from the provider dashboards. If using only one provider, its key alone is sufficient.
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-pytest
+python -m streamlit run app.py
 ```
 
-## What the app does
+Open http://localhost:8501.
 
-1. **Evaluate** — record in the browser or upload wav/mp3/m4a/mp4/webm (up to 7 minutes), then review:
-   - audio player
-   - passage with wrong words in red and missed words in yellow
-   - transcript, accuracy %, completeness %, APPROVE/REDO, confidence
-   - mistakes table
-   - audio duration, processing time, estimated cost (`audio hours × Rs 30`)
-2. **Batch test** — upload recordings plus a CSV:
+## Demo workflow
+
+1. In the sidebar, all three models are selected by default: **Sarvam · saaras:v4**, **Whisper · Large V3**, and **Whisper · Large V3 Turbo**. Deselect models to compare any subset or run just one.
+2. Pick a passage, then record a reading using the browser microphone or upload an existing recording. Listen to the recording and click **Evaluate**.
+3. Review the side-by-side scores, transcripts, highlighted wrong/missed words, mistakes, APPROVE/REDO, confidence, elapsed time and estimated cost.
+4. Change the threshold to compare mentor recommendations without additional STT calls.
+5. For a live latency comparison, select **Run fresh API requests (ignore transcript cache)** before evaluating. Both APIs will be called again, possibly incurring charges. Otherwise identical recordings reuse cached transcripts.
+
+Browser microphone recording requires localhost or HTTPS. Use genuine English learner recordings (the existing Sarvam POC is configured for Indian English). The original recording is shared with all selected cloud providers; obtain appropriate permissions for learner data.
+
+## Batch test
+
+Upload the recordings and a CSV:
 
 ```csv
 file_name,passage_id,mentor_decision
@@ -59,19 +54,32 @@ student1.wav,p1,APPROVE
 student2.mp3,p2,REDO
 ```
 
-`mentor_decision` is optional. If it is present, the page shows agreement between the AI recommendation and the mentor.
+The mentor_decision column is optional. Select the models and click **Run batch test**. The summary reports successful/failed runs, passage-match accuracy, completeness, mentor agreement, live processing times, and known estimated costs by model. Score averages use only recordings successfully processed by every selected model. The downloadable CSV contains one row per recording/model, including transcript and errors; handle it as sensitive learner data.
 
-The pass threshold defaults to 85 and can be changed in the sidebar.
+## Models and limits
 
-## Transcription
+| Provider | Model | Language | API |
+| --- | --- | --- | --- |
+| Sarvam AI | saaras:v4 | en-IN | Batch STT, verbatim |
+| Groq (OpenAI Whisper) | whisper-large-v3 | en | Audio transcriptions |
+| Groq (OpenAI Whisper) | whisper-large-v3-turbo | en | Audio transcriptions |
 
-Uses the Sarvam Batch API (`saaras:v4`, `verbatim`, `en-IN`) because the sync API only accepts 30 seconds. Transcripts are cached by file hash in `.cache/transcripts/` so the same audio is not billed twice. Temp download files are deleted after the transcript is read.
+The existing seven-minute upload/batch limit is retained (the microphone confirmation override is also retained). Groq direct uploads over 25 MB are rejected for that model without blocking Sarvam. WAV, MP3, M4A, MP4 and WebM are supported. Whisper receives no prompt, reference passage, translation or post-processing. Sarvam's original verbatim mode remains unchanged. Whisper may normalize words or omit disfluencies, so mentor listening remains necessary.
 
-`src/stt_sarvam.py` exposes `transcribe(audio_path) -> text` so it can be moved into another app later.
+Transcripts from Sarvam retain the old cache layout, while Whisper has a separate cache per model in .cache/transcripts/groq. Caches and saved recordings are local and ignored by Git. A cache hit has no new estimated API cost. Failed requests may still consume provider quota; the app reports unknown cost for them.
 
-## Scoring
+Sarvam uses the original POC assumption of Rs 30/hour. Groq's published rates are USD 0.111/hour for Large V3 and USD 0.04/hour for Turbo, with a 10-second minimum billed per request. The sidebar conversion rate (default 85 INR/USD) is illustrative, not a live exchange rate; set it to your billing rate. Costs are estimates excluding taxes, free allowances and failed requests. Official API reference: https://console.groq.com/docs/speech-to-text.
 
-- Normalise: lowercase, remove punctuation, collapse spaces, ignore `um` and `uh`
-- Accuracy = correct passage words / passage words × 100
-- Completeness = share of passage words that were read (wrong words still count as read)
-- Confidence is LOW if accuracy is within 5 points of the threshold, or the transcript is empty/very short
+Processing time is elapsed wall-clock time for each model request, including upload and, for Sarvam, asynchronous job polling/download. Cached retrieval is labeled separately. Models run sequentially to avoid contention. Only compare live request times.
+
+## Tests
+
+```powershell
+python -m pytest -q
+```
+
+Tests cover the original comparison algorithm, mocked Whisper request and response handling, separate caches, costs, isolated provider failures, duration validation, Streamlit comparison screens and batch matched-sample summaries. No API calls are made by the tests.
+
+## Scoring caveat
+
+Accuracy is **correct passage words / passage words × 100** and completeness is the proportion of passage words that were read. Fillers um and uh are ignored. Extra words appear in mistakes but do not reduce the original accuracy score. The scoring formula and threshold logic are unchanged. It is a read-aloud assessment, not a direct measurement of STT word error rate; to measure transcription accuracy independently, compare each model with a human verbatim transcript of what the learner actually said. This POC remains English-oriented, not a validated Telugu assessment.
