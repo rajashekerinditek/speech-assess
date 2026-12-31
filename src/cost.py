@@ -5,7 +5,8 @@ from __future__ import annotations
 import wave
 from pathlib import Path
 
-RATE_INR_PER_HOUR = 30.0
+# Sarvam pay-as-you-go STT, excluding diarization: INR 0.49/minute.
+RATE_INR_PER_HOUR = 0.49 * 60
 MAX_DURATION_SECONDS = 7 * 60
 
 
@@ -39,7 +40,7 @@ def audio_duration_seconds(audio_path: str | Path) -> float | None:
 
 
 def estimate_cost_inr(duration_seconds: float | None) -> float | None:
-    """Estimated cost: audio hours x Rs 30."""
+    """Estimated cost using Sarvam pay-as-you-go STT rate, billed by audio duration."""
     if duration_seconds is None:
         return None
     hours = max(duration_seconds, 0.0) / 3600.0

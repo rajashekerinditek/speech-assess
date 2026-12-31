@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import csv
 import html
 import io
 import json
 import tempfile
-import time
-import uuid
 import wave
-from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -20,6 +16,7 @@ from dotenv import load_dotenv
 from src.compare import DEFAULT_PASS_THRESHOLD, compare_reading
 from src.cost import (
     MAX_DURATION_SECONDS,
+    RATE_INR_PER_HOUR,
     audio_duration_seconds,
     format_cost,
     format_duration,
@@ -32,11 +29,10 @@ from src.evaluate import (
     estimated_cost,
     evaluate_file,
 )
+from src.guide import render_guide
 
 ROOT = Path(__file__).resolve().parent
 PASSAGES_PATH = ROOT / "data" / "passages.json"
-RECORDINGS_DIR = ROOT / "data" / "recordings"
-MANIFEST_PATH = ROOT / "data" / "manifest.csv"
 ALLOWED_TYPES = ["wav", "mp3", "m4a", "mp4", "webm"]
 MIN_RECORDING_SECONDS = 3.0
 
@@ -85,29 +81,6 @@ def wav_duration_from_bytes(audio_bytes: bytes) -> float | None:
     finally:
         if audio_path is not None:
             audio_path.unlink(missing_ok=True)
-
-
-def save_recording_to_batch(audio_bytes: bytes, passage_id: str) -> str:
-    RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    file_name = f"{passage_id}_{stamp}_{uuid.uuid4().hex[:8]}.wav"
-    (RECORDINGS_DIR / file_name).write_bytes(audio_bytes)
-
-    new_file = not MANIFEST_PATH.exists()
-    with MANIFEST_PATH.open("a", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(
-            handle, fieldnames=["file_name", "passage_id", "mentor_decision"]
-        )
-        if new_file:
-            writer.writeheader()
-        writer.writerow(
-            {
-                "file_name": file_name,
-                "passage_id": passage_id,
-                "mentor_decision": "",
-            }
-        )
-    return file_name
 
 
 def highlighted_html(tokens: list[dict]) -> str:
@@ -319,11 +292,6 @@ def render_record_section(passages: list[dict], pass_threshold: float, engines: 
     stored = st.session_state.get("record_eval")
     if stored:
         show_completion(stored)
-        saved_name = st.session_state.get("record_saved_name")
-        if saved_name:
-            st.info(
-                f"Saved {saved_name} to data/recordings/ and added a row to data/manifest.csv."
-            )
         if show_next_action(
             "Start new recording",
             "start_new_recording_top",
@@ -383,14 +351,11 @@ def render_record_section(passages: list[dict], pass_threshold: float, engines: 
         return
 
     audio_bytes = recording.getvalue()
-    if st.session_state.get("record_bytes") != audio_bytes:
-        st.session_state["record_bytes"] = audio_bytes
-        st.session_state.pop("record_saved_name", None)
 
     st.audio(audio_bytes, format="audio/wav")
     duration = wav_duration_from_bytes(audio_bytes)
     st.write(f"Recording duration: {format_duration(duration)}")
-
+    st.caption("Listen before evaluating. Discarding this take does not send audio to the APIs.")
     needs_confirm = duration is not None and (
         duration < MIN_RECORDING_SECONDS or duration > MAX_DURATION_SECONDS
     )
@@ -412,12 +377,16 @@ def render_record_section(passages: list[dict], pass_threshold: float, engines: 
             key=f"record_confirm_duration_{widget_id}",
         )
 
-    save_to_batch = st.checkbox(
-        "Save this recording to the batch test set",
-        key=f"record_save_batch_{widget_id}",
+    evaluate_col, discard_col = st.columns(2)
+    evaluate_clicked = evaluate_col.button("Evaluate", type="primary", key="record_evaluate")
+    discard_col.button(
+        "Cancel / re-record",
+        key=f"record_discard_{widget_id}",
+        on_click=reset_record_session,
+        help="Discard the current take and return to a fresh recorder with the same passage.",
     )
 
-    if st.button("Evaluate", type="primary", key="record_evaluate"):
+    if evaluate_clicked:
         if not passage.strip():
             st.error("Please choose a passage.")
             return
@@ -428,9 +397,6 @@ def render_record_section(passages: list[dict], pass_threshold: float, engines: 
         audio_path = None
         try:
             audio_path = save_bytes(audio_bytes, ".wav")
-            if save_to_batch and not st.session_state.get("record_saved_name"):
-                saved_name = save_recording_to_batch(audio_bytes, passage_id)
-                st.session_state["record_saved_name"] = saved_name
             with st.spinner("Transcribing with selected models. Sarvam batch jobs can take a few minutes..."):
                 payload = evaluate_file(
                     audio_path,
@@ -473,175 +439,6 @@ def render_single_tab(passages: list[dict], pass_threshold: float, engines: tupl
         render_upload_section(passages, pass_threshold, engines, force, usd_to_inr)
 
 
-def _passage_lookup(passages: list[dict]) -> dict[str, str]:
-    return {item["id"]: item["text"] for item in passages}
-
-
-def render_batch_tab(passages: list[dict], pass_threshold: float, engines: tuple[str, ...], force: bool, usd_to_inr: float) -> None:
-    st.write(
-        "Upload many recordings and a CSV with columns "
-        "`file_name`, `passage_id`, and optional `mentor_decision`."
-    )
-    csv_file = st.file_uploader("Batch CSV", type=["csv"], key="batch_csv")
-    audio_files = st.file_uploader(
-        "Recordings",
-        type=ALLOWED_TYPES,
-        accept_multiple_files=True,
-        key="batch_audio",
-    )
-
-    if st.button("Run batch test", type="primary"):
-        if csv_file is None:
-            st.error("Please upload the batch CSV.")
-            return
-        if not audio_files:
-            st.error("Please upload the recordings listed in the CSV.")
-            return
-
-        try:
-            table = pd.read_csv(csv_file)
-        except Exception:
-            st.error("Could not read the CSV. Use columns: file_name, passage_id, mentor_decision.")
-            return
-
-        required = {"file_name", "passage_id"}
-        if not required.issubset(set(table.columns)):
-            st.error("CSV must include columns: file_name, passage_id. mentor_decision is optional.")
-            return
-
-        files_by_name = {item.name: item for item in audio_files}
-        lookup = _passage_lookup(passages)
-        rows = []
-        progress = st.progress(0.0)
-        status = st.empty()
-
-        for index, row in table.iterrows():
-            file_name = str(row["file_name"]).strip()
-            passage_id = str(row["passage_id"]).strip()
-            mentor = ""
-            if "mentor_decision" in table.columns and pd.notna(row.get("mentor_decision")):
-                mentor = str(row["mentor_decision"]).strip().upper()
-            status.write(f"Processing {file_name} ({index + 1}/{len(table)})")
-            uploaded = files_by_name.get(file_name)
-            passage = lookup.get(passage_id, "")
-            base = {"sample_id": index + 1, "file_name": file_name, "passage_id": passage_id,
-                    "mentor_decision": mentor, "passage": passage}
-            error = ""
-            payload = None
-            audio_path = None
-            try:
-                if uploaded is None:
-                    raise TranscriptionError("Recording not uploaded.")
-                if not passage:
-                    raise TranscriptionError(f"Unknown passage_id: {passage_id}")
-                audio_path = save_upload(uploaded, Path(file_name).suffix.lower() or ".wav")
-                payload = evaluate_file(audio_path, passage, pass_threshold, engines, force=force)
-            except TranscriptionError as exc:
-                error = str(exc)
-            except Exception:
-                error = "Unexpected error while processing this file."
-            finally:
-                if audio_path is not None:
-                    audio_path.unlink(missing_ok=True)
-
-            if payload is None:
-                rows.extend({**base, "engine": engine, "error": error, "duration": None,
-                             "cached": False, "elapsed": None, "transcript": ""}
-                            for engine in engines)
-            else:
-                rows.extend({**base, **entry, "duration": payload["duration"]}
-                            for entry in payload["evaluations"])
-            progress.progress((index + 1) / len(table))
-
-        status.write("Batch complete.")
-        st.session_state["batch_results"] = rows
-
-    rows = st.session_state.get("batch_results")
-    if not rows:
-        return
-
-    display_rows = []
-    for row in rows:
-        item = {
-            "sample_id": row["sample_id"],
-            "file_name": row["file_name"],
-            "passage_id": row["passage_id"],
-            "model": LABELS[row["engine"]],
-            "accuracy_percent": None,
-            "completeness_percent": None,
-            "recommendation": "",
-            "confidence": "",
-            "wrong_words": None,
-            "missed_words": None,
-            "extra_words": None,
-            "mentor_decision": row["mentor_decision"],
-            "agrees_with_mentor": "",
-            "audio_duration": format_duration(row["duration"]),
-            "processing_time_s": None,
-            "estimated_cost_inr": None,
-            "estimated_cost_usd": None,
-            "cached": row["cached"],
-            "error": row["error"],
-            "transcript": row["transcript"],
-        }
-        if not row["error"]:
-            result = compare_reading(row["passage"], row["transcript"], pass_threshold=pass_threshold)
-            costs = estimated_cost(row["engine"], row["duration"], row["cached"], usd_to_inr)
-            item.update({
-                "accuracy_percent": result["accuracy_percent"],
-                "completeness_percent": result["completeness_percent"],
-                "recommendation": result["recommendation"],
-                "confidence": result["confidence"],
-                "wrong_words": sum(m["type"] == "wrong" for m in result["mistakes"]),
-                "missed_words": sum(m["type"] == "missed" for m in result["mistakes"]),
-                "extra_words": sum(m["type"] == "extra" for m in result["mistakes"]),
-                "processing_time_s": round(row["elapsed"], 2),
-                "estimated_cost_inr": costs["cost_inr"],
-                "estimated_cost_usd": costs["cost_usd"],
-            })
-            if row["mentor_decision"] in {"APPROVE", "REDO"}:
-                item["agrees_with_mentor"] = "yes" if result["recommendation"] == row["mentor_decision"] else "no"
-        display_rows.append(item)
-
-    results = pd.DataFrame(display_rows)
-    successful = results[results["error"] == ""]
-    num_models = results["model"].nunique()
-    common_ids = successful.groupby("sample_id")["model"].nunique()
-    common = successful[successful["sample_id"].isin(common_ids[common_ids == num_models].index)]
-    summary = []
-    for model, attempted in results.groupby("model", sort=False):
-        paired = common[common["model"] == model]
-        live = successful[(successful["model"] == model) & (~successful["cached"])]
-        judged = paired[paired["agrees_with_mentor"].isin(["yes", "no"])]
-        summary.append({
-            "Model": model,
-            "Successful": len(attempted[attempted["error"] == ""]),
-            "Failed": len(attempted[attempted["error"] != ""]),
-            "Matched samples": len(paired),
-            "Mean accuracy (%)": paired["accuracy_percent"].mean() if not paired.empty else None,
-            "Mean completeness (%)": paired["completeness_percent"].mean() if not paired.empty else None,
-            "Mentor agreement (%)": (judged["agrees_with_mentor"] == "yes").mean() * 100 if not judged.empty else None,
-            "Mentor-rated samples": len(judged),
-            "Live requests": len(live),
-            "Mean live processing (s)": live["processing_time_s"].mean() if not live.empty else None,
-            "Known estimated cost (INR)": attempted["estimated_cost_inr"].sum(min_count=1),
-        })
-    st.subheader("Batch model comparison")
-    st.dataframe(pd.DataFrame(summary), hide_index=True, use_container_width=True)
-    st.caption("Score and mentor agreement averages use only recordings successfully evaluated by every selected model. "
-               "Latency excludes cache hits. Known cost excludes failed requests and unknown durations.")
-    st.subheader("Individual results")
-    st.dataframe(results, use_container_width=True, hide_index=True)
-
-    csv_bytes = results.to_csv(index=False).encode("utf-8")
-    st.download_button(
-        "Download results CSV",
-        data=csv_bytes,
-        file_name="read_aloud_batch_results.csv",
-        mime="text/csv",
-    )
-
-
 def main() -> None:
     st.title("Read Aloud AI Evaluation")
     st.caption("Proof of concept: compare Sarvam and OpenAI Whisper (via Groq) on the same audio. No LLM scoring.")
@@ -666,19 +463,19 @@ def main() -> None:
         "INR per USD (cost estimate)", min_value=1.0, value=85.0, step=1.0,
         help="Illustrative conversion rate; enter your own current billing rate.",
     )
-    st.sidebar.caption("English read-aloud: Sarvam en-IN, Whisper en. Sarvam estimate: Rs 30/hour. "
+    st.sidebar.caption(f"English read-aloud: Sarvam en-IN, Whisper en. Sarvam estimate: Rs {RATE_INR_PER_HOUR:.2f}/hour. "
                        "Groq: $0.111/hour (V3), $0.04/hour (Turbo), minimum 10 seconds per call.")
     st.sidebar.caption("Fillers um and uh are ignored. The reference passage is never sent to either provider.")
-    if not models:
-        st.warning("Select at least one speech-to-text model in the sidebar.")
-        return
     engines = tuple(models)
 
-    tab_single, tab_batch = st.tabs(["Evaluate", "Batch test"])
+    tab_single, tab_guide = st.tabs(["Evaluate", "Metrics & pricing"])
     with tab_single:
-        render_single_tab(passages, float(pass_threshold), engines, force, float(usd_to_inr))
-    with tab_batch:
-        render_batch_tab(passages, float(pass_threshold), engines, force, float(usd_to_inr))
+        if not engines:
+            st.warning("Select at least one speech-to-text model in the sidebar.")
+        else:
+            render_single_tab(passages, float(pass_threshold), engines, force, float(usd_to_inr))
+    with tab_guide:
+        render_guide(float(pass_threshold), float(usd_to_inr))
 
 
 if __name__ == "__main__":

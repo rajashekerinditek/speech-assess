@@ -37,24 +37,16 @@ Open http://localhost:8501.
 ## Demo workflow
 
 1. In the sidebar, all three models are selected by default: **Sarvam · saaras:v4**, **Whisper · Large V3**, and **Whisper · Large V3 Turbo**. Deselect models to compare any subset or run just one.
-2. Pick a passage, then record a reading using the browser microphone or upload an existing recording. Listen to the recording and click **Evaluate**.
+2. Pick a passage, then record a reading using the browser microphone or upload an existing recording. Listen to the recording and click **Evaluate**, or use **Cancel / re-record** to discard it and record again without an API call.
 3. Review the side-by-side scores, transcripts, highlighted wrong/missed words, mistakes, APPROVE/REDO, confidence, elapsed time and estimated cost.
 4. Change the threshold to compare mentor recommendations without additional STT calls.
 5. For a live latency comparison, select **Run fresh API requests (ignore transcript cache)** before evaluating. Both APIs will be called again, possibly incurring charges. Otherwise identical recordings reuse cached transcripts.
 
 Browser microphone recording requires localhost or HTTPS. Use genuine English learner recordings (the existing Sarvam POC is configured for Indian English). The original recording is shared with all selected cloud providers; obtain appropriate permissions for learner data.
 
-## Batch test
+## Metrics & pricing
 
-Upload the recordings and a CSV:
-
-```csv
-file_name,passage_id,mentor_decision
-student1.wav,p1,APPROVE
-student2.mp3,p2,REDO
-```
-
-The mentor_decision column is optional. Select the models and click **Run batch test**. The summary reports successful/failed runs, passage-match accuracy, completeness, mentor agreement, live processing times, and known estimated costs by model. Score averages use only recordings successfully processed by every selected model. The downloadable CSV contains one row per recording/model, including transcript and errors; handle it as sensitive learner data.
+Open the **Metrics & pricing** tab for the POC context, model setup, scoring and confidence rules, a worked example calculated by the actual scorer, processing-time methodology, pricing sources and an interactive cost estimate. The guide remains accessible even when no models are selected. Sarvam still uses its Batch STT API internally for longer audio recordings; there is no multi-recording test screen.
 
 ## Models and limits
 
@@ -64,11 +56,11 @@ The mentor_decision column is optional. Select the models and click **Run batch 
 | Groq (OpenAI Whisper) | whisper-large-v3 | en | Audio transcriptions |
 | Groq (OpenAI Whisper) | whisper-large-v3-turbo | en | Audio transcriptions |
 
-The existing seven-minute upload/batch limit is retained (the microphone confirmation override is also retained). Groq direct uploads over 25 MB are rejected for that model without blocking Sarvam. WAV, MP3, M4A, MP4 and WebM are supported. Whisper receives no prompt, reference passage, translation or post-processing. Sarvam's original verbatim mode remains unchanged. Whisper may normalize words or omit disfluencies, so mentor listening remains necessary.
+The existing seven-minute upload limit is retained (the microphone confirmation override is also retained). Groq direct uploads over 25 MB are rejected for that model without blocking Sarvam. WAV, MP3, M4A, MP4 and WebM are supported. Whisper receives no prompt, reference passage, translation or post-processing. Sarvam's original verbatim mode remains unchanged. Whisper may normalize words or omit disfluencies, so mentor listening remains necessary.
 
-Transcripts from Sarvam retain the old cache layout, while Whisper has a separate cache per model in .cache/transcripts/groq. Caches and saved recordings are local and ignored by Git. A cache hit has no new estimated API cost. Failed requests may still consume provider quota; the app reports unknown cost for them.
+Transcripts from Sarvam retain the old cache layout, while Whisper has a separate cache per model in .cache/transcripts/groq. Transcript caches are local and ignored by Git. No new local batch recordings are saved; pre-existing files are left untouched. A cache hit has no new estimated API cost. Failed requests may still consume provider quota; the app reports unknown cost for them.
 
-Sarvam uses the original POC assumption of Rs 30/hour. Groq's published rates are USD 0.111/hour for Large V3 and USD 0.04/hour for Turbo, with a 10-second minimum billed per request. The sidebar conversion rate (default 85 INR/USD) is illustrative, not a live exchange rate; set it to your billing rate. Costs are estimates excluding taxes, free allowances and failed requests. Official API reference: https://console.groq.com/docs/speech-to-text.
+Sarvam uses the published pay-as-you-go STT rate of Rs 0.49/minute (Rs 29.40/hour), billed by the second, without diarization. Groq's published rates are USD 0.111/hour for Large V3 and USD 0.04/hour for Turbo, with a 10-second minimum billed per request. The sidebar conversion rate (default 85 INR/USD) is illustrative, not a live exchange rate; set it to your billing rate. Costs are estimates excluding taxes, free allowances and failed requests. Official pricing sources (checked 31 Dec 2026): https://docs.sarvam.ai/api/getting-started/pricing and https://console.groq.com/docs/speech-to-text.
 
 Processing time is elapsed wall-clock time for each model request, including upload and, for Sarvam, asynchronous job polling/download. Cached retrieval is labeled separately. Models run sequentially to avoid contention. Only compare live request times.
 
@@ -78,7 +70,7 @@ Processing time is elapsed wall-clock time for each model request, including upl
 python -m pytest -q
 ```
 
-Tests cover the original comparison algorithm, mocked Whisper request and response handling, separate caches, costs, isolated provider failures, duration validation, Streamlit comparison screens and batch matched-sample summaries. No API calls are made by the tests.
+Tests cover the original comparison algorithm, mocked Whisper request and response handling, separate caches, costs, isolated provider failures, duration validation, Streamlit comparison screens, cancel/re-record behavior, and the metrics/pricing guide. No API calls are made by the tests.
 
 ## Scoring caveat
 
