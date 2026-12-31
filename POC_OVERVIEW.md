@@ -6,12 +6,12 @@ Preserve the existing Sarvam read-aloud assessment and add OpenAI Whisper via th
 
 ## Architecture
 
-- Streamlit UI: record, upload, or batch CSV input.
+- Streamlit UI: record or upload one audio file, preview/discard a take, compare models, and view an in-app methodology and pricing guide.
 - Sarvam adapter: existing Batch STT, saaras:v4, verbatim, en-IN.
 - Whisper adapter: Groq Audio Transcriptions API, whisper-large-v3 or whisper-large-v3-turbo, en, temperature 0, JSON response.
 - Shared evaluator: validates duration, dispatches identical audio independently to each model, records errors and elapsed times.
 - Shared scoring: src/compare.py, unchanged from the Sarvam POC.
-- Costs: original Sarvam Rs 30/hour assumption, Groq published rates converted to INR using user-adjustable illustrative FX; native Groq USD also displayed.
+- Costs: published Sarvam pay-as-you-go Rs 0.49/minute (Rs 29.40/hour), Groq published rates converted to INR using user-adjustable illustrative FX; native Groq USD also displayed.
 - No reference passage, prompt, translation or LLM scoring is sent to the providers.
 
 ```mermaid
@@ -33,12 +33,13 @@ All three models are selected by default; deselect any model to compare a subset
 
 | File | Purpose |
 | --- | --- |
-| app.py | Model selection, Evaluate and Batch test tabs, side-by-side results and CSV export |
+| app.py | Model selection, Evaluate and Metrics & pricing tabs, preview/cancel/re-record and side-by-side results |
 | src/stt_sarvam.py | Existing Sarvam batch adapter with optional cache bypass |
 | src/stt_whisper.py | Groq multipart API adapter with independent caches and error handling |
 | src/evaluate.py | Common evaluation orchestration, model metadata, cost estimates |
 | src/compare.py | Existing word-level score and alignment logic (unchanged) |
-| src/cost.py | Existing audio duration and Sarvam cost utilities |
+| src/cost.py | Audio duration and updated Sarvam cost utilities |
+| src/guide.py | In-app methodology, scoring example, pricing and cost calculator |
 | data/passages.json | Existing English sample passages |
 | tests/test_compare.py | Original scoring tests |
 | tests/test_whisper_comparison.py | Offline Whisper API and common-evaluation tests |
@@ -53,6 +54,7 @@ All three models are selected by default; deselect any model to compare a subset
 - Wrong, missed and extra words.
 - Audio duration, live processing time or cached retrieval time.
 - Known estimated cost in INR, plus USD for Groq.
-- Batch-level per-model counts, matched-sample means and mentor agreement.
 
 The 85% default pass threshold may be adjusted in the sidebar. Re-scoring uses stored transcripts and does not call either provider. See README.md for setup and TEST_CONTEXT.md for the verification checklist.
+
+The Sarvam adapter still uses its asynchronous Batch STT provider API for longer audio, but the application's multi-recording Batch Test feature has been removed. Existing local recordings and transcript caches have not been deleted.

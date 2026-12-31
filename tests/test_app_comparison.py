@@ -3,6 +3,7 @@
 import io
 import wave
 from pathlib import Path
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
@@ -28,7 +29,7 @@ def test_default_comparison_and_missing_audio():
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py", default_timeout=15).run()
     assert not app.exception
     assert app.multiselect[0].value == [SARVAM, WHISPER, TURBO]
-    assert [tab.label for tab in app.tabs] == ["Evaluate", "Batch test"]
+    assert [tab.label for tab in app.tabs] == ["Evaluate", "Metrics & pricing"]
     app.radio[0].set_value("Upload file").run()
     assert not app.exception
     app.text_area[0].set_value("They prayed in the temple").run()
@@ -59,27 +60,41 @@ def test_render_comparison_and_threshold_rescore():
     assert list(app.dataframe[0].value["Recommendation"]) == ["APPROVE", "APPROVE", "ERROR"]
 
 
-def test_batch_compares_matched_samples_and_excludes_cache_latency():
+def test_cancel_and_rerecord_discards_take_without_api_calls():
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py", default_timeout=15).run()
-    passage = "They prayed in the temple"
+    passage = app.selectbox[0].options[1]
+    app.selectbox[0].set_value(passage).run()
+    old_key = app.audio_input[0].key
+    with patch("src.evaluate.evaluate_file") as evaluate:
+        app.audio_input[0].upload("take.wav", make_wav()).run()
+        assert not app.exception
+        assert any(b.label == "Cancel / re-record" for b in app.button)
+        # The short recording's confirmation must not survive a discarded take.
+        next(c for c in app.checkbox if "confirm" in c.label.lower()).check().run()
+        next(b for b in app.button if b.label == "Cancel / re-record").click().run()
+        assert not app.exception
+        evaluate.assert_not_called()
+        assert app.audio_input[0].key != old_key
+        assert app.audio_input[0].value is None
+        assert app.selectbox[0].value == passage
+        assert not any(b.label == "Evaluate" for b in app.button)
+        app.audio_input[0].upload("second.wav", make_wav()).run()
+        assert not app.exception
+        assert not next(c for c in app.checkbox if "confirm" in c.label.lower()).value
+        evaluate.assert_not_called()
 
-    def row(sample, engine, transcript, **kwargs):
-        return {**entry(engine, transcript, **kwargs), "sample_id": sample,
-                "file_name": f"sample{sample}.wav", "passage_id": "p1",
-                "mentor_decision": "APPROVE", "passage": passage, "duration": 10}
 
-    app.session_state["batch_results"] = [
-        row(1, SARVAM, passage, cached=True),
-        row(1, WHISPER, "They prayed at the temple"),
-        row(2, SARVAM, "They prayed"),
-        row(2, WHISPER, "", error="Missing key"),
-    ]
-    app.run()
+def test_metrics_and_pricing_guide_accessible_without_models():
+    app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py", default_timeout=15).run()
     assert not app.exception
-    summary = app.dataframe[0].value
-    assert list(summary["Matched samples"]) == [1, 1]
-    assert list(summary["Mean accuracy (%)"]) == [100, 80]
-    assert list(summary["Successful"]) == [2, 1]
-    assert list(summary["Live requests"]) == [1, 1]
-    assert list(summary["Mentor agreement (%)"]) == [100, 0]
-    assert len(app.dataframe[1].value) == 4
+    assert any(h.value == "Assessment methodology" for h in app.header)
+    assert any(m.label == "Accuracy (3 ÷ 5)" and m.value == "60%" for m in app.metric)
+    assert any(m.label == "Completeness (4 ÷ 5)" and m.value == "80%" for m in app.metric)
+    assert any("₹0.4900" in m.value for m in app.markdown)
+    assert not any("batch test" in b.label.lower() for b in app.button)
+    app.multiselect[0].set_value([]).run()
+    assert not app.exception
+    assert any(h.value == "Assessment methodology" for h in app.header)
+    next(n for n in app.number_input if n.label == "Audio duration (seconds)").set_value(120).run()
+    assert not app.exception
+    assert any("₹0.9800" in m.value for m in app.markdown)

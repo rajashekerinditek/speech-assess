@@ -140,7 +140,7 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(result[1]["result"]["accuracy_percent"], 100)
 
     def test_cost_estimates(self):
-        self.assertEqual(estimated_cost(SARVAM, 3600, False, 85)["cost_inr"], 30)
+        self.assertEqual(estimated_cost(SARVAM, 3600, False, 85)["cost_inr"], 29.4)
         self.assertEqual(estimated_cost(WHISPER, 3600, False, 85)["cost_inr"], 9.435)
         self.assertEqual(estimated_cost(TURBO, 3600, False, 85)["cost_usd"], .04)
         self.assertEqual(estimated_cost(WHISPER, 1, False, 85),
