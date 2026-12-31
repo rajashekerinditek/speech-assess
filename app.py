@@ -309,12 +309,7 @@ def render_record_section(passages: list[dict], pass_threshold: float, engines: 
             st.rerun()
         return
 
-    st.write("Choose a passage, read it aloud, then play it back before you evaluate.")
-    st.caption(
-        "The browser will ask for microphone permission. Recording works on "
-        "localhost or HTTPS only. If the recorder does not start, allow microphone "
-        "access and try again."
-    )
+    st.caption("Choose a passage and record. Allow microphone access (localhost or HTTPS).")
 
     if not passages:
         st.error("No passages found in data/passages.json.")
@@ -327,8 +322,16 @@ def render_record_section(passages: list[dict], pass_threshold: float, engines: 
     passage = match["text"] if match else ""
 
     st.markdown("**Read this passage aloud**")
+    # Short passages use only the space they need; longer ones scroll in place.
+    # Encode line breaks so multi-paragraph text remains inside the HTML block.
+    passage_html = html.escape(passage.replace("\r\n", "\n").replace("\r", "\n")).replace("\n", "&#10;")
     st.markdown(
-        f'<p style="font-size:1.7rem; line-height:1.7;">{html.escape(passage)}</p>',
+        '<div role="region" aria-label="Read-aloud passage" tabindex="0" '
+        'style="max-height:180px; overflow-y:auto; box-sizing:border-box; '
+        'padding:0.6rem 0.8rem; border:1px solid rgba(128,128,128,0.35); '
+        'border-radius:0.5rem; font-size:1rem; line-height:1.5; '
+        'white-space:pre-wrap; overflow-wrap:anywhere;">'
+        f'{passage_html}</div>',
         unsafe_allow_html=True,
     )
 
@@ -347,7 +350,7 @@ def render_record_section(passages: list[dict], pass_threshold: float, engines: 
         return
 
     if recording is None:
-        st.info("Record the passage, then play it back. Evaluation starts only when you click Evaluate.")
+        st.caption("Review your recording before clicking Evaluate.")
         return
 
     audio_bytes = recording.getvalue()

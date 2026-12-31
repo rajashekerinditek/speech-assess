@@ -98,3 +98,30 @@ def test_metrics_and_pricing_guide_accessible_without_models():
     next(n for n in app.number_input if n.label == "Audio duration (seconds)").set_value(120).run()
     assert not app.exception
     assert any("₹0.9800" in m.value for m in app.markdown)
+
+
+def test_long_read_aloud_passage_has_compact_scroll_panel():
+    """The whole reference remains accessible without expanding the page."""
+    import json
+
+    passage = ("The students <read> their books & took notes.\n\n" * 75).strip()
+    long_passage_data = json.dumps([{"id": "p1", "title": "Long text", "text": passage}])
+    original_read_text = Path.read_text
+
+    def read_test_passage(path, *args, **kwargs):
+        if path.name == "passages.json":
+            return long_passage_data
+        return original_read_text(path, *args, **kwargs)
+
+    with patch.object(Path, "read_text", read_test_passage):
+        app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py", default_timeout=15).run()
+    assert not app.exception
+    panel = next(m.value for m in app.markdown if 'aria-label="Read-aloud passage"' in m.value)
+    assert "max-height:180px" in panel
+    assert "overflow-y:auto" in panel
+    assert "font-size:1rem" in panel
+    assert "white-space:pre-wrap" in panel
+    assert panel.count("&lt;read&gt;") == 75
+    assert panel.count("&amp;") == 75
+    assert panel.count("&#10;") == 148
+    assert app.audio_input[0].key == "record_audio_0"

@@ -1,0 +1,115 @@
+diff --git a/README.md b/README.md
+index 09b2f7a..c8db4a9 100644
+--- a/README.md
++++ b/README.md
+@@ -37,7 +37,7 @@ Open http://localhost:8501.
+ ## Demo workflow
+ 
+ 1. In the sidebar, all three models are selected by default: **Sarvam · saaras:v4**, **Whisper · Large V3**, and **Whisper · Large V3 Turbo**. Deselect models to compare any subset or run just one.
+-2. Pick a passage, then record a reading using the browser microphone or upload an existing recording. Listen to the recording and click **Evaluate**, or use **Cancel / re-record** to discard it and record again without an API call.
++2. Pick a passage, then record a reading using the browser microphone or upload an existing recording. Long passages scroll in a compact panel above the recorder. Listen to the recording and click **Evaluate**, or use **Cancel / re-record** to discard it and record again without an API call.
+ 3. Review the side-by-side scores, transcripts, highlighted wrong/missed words, mistakes, APPROVE/REDO, confidence, elapsed time and estimated cost.
+ 4. Change the threshold to compare mentor recommendations without additional STT calls.
+ 5. For a live latency comparison, select **Run fresh API requests (ignore transcript cache)** before evaluating. Both APIs will be called again, possibly incurring charges. Otherwise identical recordings reuse cached transcripts.
+diff --git a/TEST_CONTEXT.md b/TEST_CONTEXT.md
+index 98bf2c5..ea2efe3 100644
+--- a/TEST_CONTEXT.md
++++ b/TEST_CONTEXT.md
+@@ -8,7 +8,7 @@ Run from the project directory with dependencies installed:
+ python -m pytest -q
+ ```
+ 
+-The updated build passed 20 automated tests (7 unchanged scoring tests, 9 mocked adapter/evaluation tests, and 4 Streamlit smoke tests). Automated tests do not contact either STT provider and do not verify live transcription quality.
++The updated build passed 21 automated tests (7 unchanged scoring tests, 9 mocked adapter/evaluation tests, and 5 Streamlit smoke tests). Automated tests do not contact either STT provider and do not verify live transcription quality.
+ 
+ Covered:
+ - Same score and word-alignment logic as the original Sarvam-only POC.
+@@ -17,7 +17,7 @@ Covered:
+ - Missing Groq key, rate limit, invalid response and 25 MB upload rejection.
+ - Independent provider failures; successful engine results preserved.
+ - Seven-minute upload duration validation and provider-specific cost formulas.
+-- Streamlit default selection and missing-upload validation.
++- Streamlit default selection, missing-upload validation, and a compact, internally scrollable passage panel with the complete passage retained.
+ - Side-by-side results with partial failure and cached state, threshold updates.
+ - Cancel/re-record discards the previous audio, clears confirmation, preserves passage, and does not call an API.
+ - Metrics & pricing guide remains visible even without selected models; the example and cost calculator use the real calculation functions.
+diff --git a/app.py b/app.py
+index 767a347..1c5efd1 100644
+--- a/app.py
++++ b/app.py
+@@ -309,12 +309,7 @@ def render_record_section(passages: list[dict], pass_threshold: float, engines:
+             st.rerun()
+         return
+ 
+-    st.write("Choose a passage, read it aloud, then play it back before you evaluate.")
+-    st.caption(
+-        "The browser will ask for microphone permission. Recording works on "
+-        "localhost or HTTPS only. If the recorder does not start, allow microphone "
+-        "access and try again."
+-    )
++    st.caption("Choose a passage and record. Allow microphone access (localhost or HTTPS).")
+ 
+     if not passages:
+         st.error("No passages found in data/passages.json.")
+@@ -327,8 +322,16 @@ def render_record_section(passages: list[dict], pass_threshold: float, engines:
+     passage = match["text"] if match else ""
+ 
+     st.markdown("**Read this passage aloud**")
++    # Short passages use only the space they need; longer ones scroll in place.
++    # Encode line breaks so multi-paragraph text remains inside the HTML block.
++    passage_html = html.escape(passage.replace("\r\n", "\n").replace("\r", "\n")).replace("\n", "&#10;")
+     st.markdown(
+-        f'<p style="font-size:1.7rem; line-height:1.7;">{html.escape(passage)}</p>',
++        '<div role="region" aria-label="Read-aloud passage" tabindex="0" '
++        'style="max-height:180px; overflow-y:auto; box-sizing:border-box; '
++        'padding:0.6rem 0.8rem; border:1px solid rgba(128,128,128,0.35); '
++        'border-radius:0.5rem; font-size:1rem; line-height:1.5; '
++        'white-space:pre-wrap; overflow-wrap:anywhere;">'
++        f'{passage_html}</div>',
+         unsafe_allow_html=True,
+     )
+ 
+@@ -347,7 +350,7 @@ def render_record_section(passages: list[dict], pass_threshold: float, engines:
+         return
+ 
+     if recording is None:
+-        st.info("Record the passage, then play it back. Evaluation starts only when you click Evaluate.")
++        st.caption("Review your recording before clicking Evaluate.")
+         return
+ 
+     audio_bytes = recording.getvalue()
+diff --git a/tests/test_app_comparison.py b/tests/test_app_comparison.py
+index f64e9a4..c8d7aaa 100644
+--- a/tests/test_app_comparison.py
++++ b/tests/test_app_comparison.py
+@@ -98,3 +98,30 @@ def test_metrics_and_pricing_guide_accessible_without_models():
+     next(n for n in app.number_input if n.label == "Audio duration (seconds)").set_value(120).run()
+     assert not app.exception
+     assert any("₹0.9800" in m.value for m in app.markdown)
++
++
++def test_long_read_aloud_passage_has_compact_scroll_panel():
++    """The whole reference remains accessible without expanding the page."""
++    import json
++
++    passage = ("The students <read> their books & took notes.\n\n" * 75).strip()
++    long_passage_data = json.dumps([{"id": "p1", "title": "Long text", "text": passage}])
++    original_read_text = Path.read_text
++
++    def read_test_passage(path, *args, **kwargs):
++        if path.name == "passages.json":
++            return long_passage_data
++        return original_read_text(path, *args, **kwargs)
++
++    with patch.object(Path, "read_text", read_test_passage):
++        app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py", default_timeout=15).run()
++    assert not app.exception
++    panel = next(m.value for m in app.markdown if 'aria-label="Read-aloud passage"' in m.value)
++    assert "max-height:180px" in panel
++    assert "overflow-y:auto" in panel
++    assert "font-size:1rem" in panel
++    assert "white-space:pre-wrap" in panel
++    assert panel.count("&lt;read&gt;") == 75
++    assert panel.count("&amp;") == 75
++    assert panel.count("&#10;") == 148
++    assert app.audio_input[0].key == "record_audio_0"

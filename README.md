@@ -37,7 +37,7 @@ Open http://localhost:8501.
 ## Demo workflow
 
 1. In the sidebar, all three models are selected by default: **Sarvam · saaras:v4**, **Whisper · Large V3**, and **Whisper · Large V3 Turbo**. Deselect models to compare any subset or run just one.
-2. Pick a passage, then record a reading using the browser microphone or upload an existing recording. Listen to the recording and click **Evaluate**, or use **Cancel / re-record** to discard it and record again without an API call.
+2. Pick a passage, then record a reading using the browser microphone or upload an existing recording. Long passages scroll in a compact panel above the recorder. Listen to the recording and click **Evaluate**, or use **Cancel / re-record** to discard it and record again without an API call.
 3. Review the side-by-side scores, transcripts, highlighted wrong/missed words, mistakes, APPROVE/REDO, confidence, elapsed time and estimated cost.
 4. Change the threshold to compare mentor recommendations without additional STT calls.
 5. For a live latency comparison, select **Run fresh API requests (ignore transcript cache)** before evaluating. Both APIs will be called again, possibly incurring charges. Otherwise identical recordings reuse cached transcripts.

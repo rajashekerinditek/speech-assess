@@ -8,7 +8,7 @@ Run from the project directory with dependencies installed:
 python -m pytest -q
 ```
 
-The updated build passed 20 automated tests (7 unchanged scoring tests, 9 mocked adapter/evaluation tests, and 4 Streamlit smoke tests). Automated tests do not contact either STT provider and do not verify live transcription quality.
+The updated build passed 21 automated tests (7 unchanged scoring tests, 9 mocked adapter/evaluation tests, and 5 Streamlit smoke tests). Automated tests do not contact either STT provider and do not verify live transcription quality.
 
 Covered:
 - Same score and word-alignment logic as the original Sarvam-only POC.
@@ -17,7 +17,7 @@ Covered:
 - Missing Groq key, rate limit, invalid response and 25 MB upload rejection.
 - Independent provider failures; successful engine results preserved.
 - Seven-minute upload duration validation and provider-specific cost formulas.
-- Streamlit default selection and missing-upload validation.
+- Streamlit default selection, missing-upload validation, and a compact, internally scrollable passage panel with the complete passage retained.
 - Side-by-side results with partial failure and cached state, threshold updates.
 - Cancel/re-record discards the previous audio, clears confirmation, preserves passage, and does not call an API.
 - Metrics & pricing guide remains visible even without selected models; the example and cost calculator use the real calculation functions.
